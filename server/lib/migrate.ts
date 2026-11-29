@@ -14,7 +14,8 @@ import { db } from "./db";
  * - On Netlify with Netlify Database the platform applies the migrations at deploy time, so this does nothing there.
  */
 export async function migrate(dir = process.env.MIGRATIONS_DIR ?? "netlify/database/migrations"): Promise<string[]> {
-  if (process.env.NETLIFY === "true" && !process.env.DATABASE_URL) return [];
+  if ((process.env.NETLIFY === "true" || process.env.NETLIFY_DB_URL || process.env.NETLIFY_BLOBS_CONTEXT) && !process.env.DATABASE_URL) return [];
+  if (!fs.existsSync(dir)) return [];
   const client = await db.pool.connect();
   const ran: string[] = [];
   try {

@@ -154,7 +154,8 @@ function s3Store(): FileStore {
   };
 }
 
-const driver = process.env.STORAGE_DRIVER ?? (process.env.S3_BUCKET ? "s3" : process.env.NETLIFY === "true" ? "netlify" : "fs");
+const onNetlify = process.env.NETLIFY === "true" || !!process.env.NETLIFY_BLOBS_CONTEXT || !!process.env.NETLIFY_DB_URL;
+const driver = process.env.STORAGE_DRIVER ?? (process.env.S3_BUCKET ? "s3" : onNetlify ? "netlify" : "fs");
 const store: FileStore =
   driver === "s3" ? s3Store()
     : driver === "netlify" ? await netlifyStore()
