@@ -26,8 +26,15 @@ export function Overview() {
       api.recentVisits().then((r) => setRecent(r.visits)).catch(() => setRecent([]));
     };
     load();
-    const id = setInterval(load, 30000); // keeps the "reading now" marker fresh while the page is open
-    return () => clearInterval(id);
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 30000); // keeps the "reading now" marker fresh only while the tab is visible
+    const onVis = () => { if (document.visibilityState === "visible") load(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
 
   const k = data?.kpi;

@@ -11,6 +11,7 @@ import { sendMail } from "../lib/mail";
 import { getActiveNda } from "../lib/nda";
 import { checkOtp, issueOtp } from "../lib/otp";
 import { sendNdaEmail } from "../lib/nda-sign";
+import { markPendingJobs } from "./scheduled";
 import { watermarkPdf } from "../lib/watermark-pdf";
 import { buildWatermark } from "../lib/watermark-text";
 import { notifyOpen } from "../lib/notify";
@@ -177,6 +178,7 @@ async function handleAccept(req: Request, ctx: Ctx, link: LinkRow): Promise<Resp
               ${(req.headers.get("user-agent") ?? "").slice(0, 500)}, ${link.doc_title}, ${link.name}, ${link.require_otp}, ${pickLocale(body.lang)})
       returning id`;
     // Build the signed PDF and email it after the response; the scheduled function retries if this fails.
+    ctx.waitUntil(markPendingJobs());
     ctx.waitUntil(sendNdaEmail(acc.id).catch((e) => console.error("NDA email failed", acc.id, e)));
   }
   return json({ step: "read" });
@@ -289,6 +291,7 @@ async function handleOpen(req: Request, ctx: Ctx, link: LinkRow): Promise<Respon
               ${ctx.geo?.city ?? null}, ${ctx.geo?.country?.name ?? null})
       returning id`;
     visitId = visit.id;
+    ctx.waitUntil(markPendingJobs());
     ctx.waitUntil(notifyOpen(visit.id));
   }
   return json({
@@ -304,12 +307,12 @@ async function handleOpen(req: Request, ctx: Ctx, link: LinkRow): Promise<Respon
   });
 }
 
-const BEAT_MS = 5000;
+const BEAT_MS = 15000;
 
 /**
- * Reading heartbeat. The client says how many ms of its own clock the beat covers (max 5 s) and whether
+ * Reading heartbeat. The client says how many ms of its own clock the beat covers (max 15 s) and whether
  * the reader was truly active (tab visible, window focused, input in the last 30 s). The server never
- * credits more than 5 s per beat, nor more than the real time since the previous beat, so forged or
+ * credits more than 15 s per beat, nor more than the real time since the previous beat, so forged or
  * flooded beats cannot inflate reading time.
  */
 async function handleHeartbeat(req: Request, link: LinkRow): Promise<Response> {

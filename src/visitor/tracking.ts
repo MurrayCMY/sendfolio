@@ -1,14 +1,14 @@
 import { useEffect, useRef } from "preact/hooks";
 
-const BEAT_MS = 5000;
+const BEAT_MS = 15000;
 const IDLE_MS = 30000;
 const ACTIVITY_EVENTS = ["mousemove", "mousedown", "keydown", "touchstart", "touchmove", "scroll", "wheel", "click"];
 
 /**
- * Reading-time tracking. A beat is sent every 5 s with the page on screen and `active`, which is true only if
- * the tab is visible, the window is focused (not required on touch devices) and there was input in the last
- * 30 s. `ms` is the client-measured time the beat covers, so time spent in the background never counts.
- * The last segment is flushed with sendBeacon when the tab is hidden or closed, and on every page change.
+ * Reading-time tracking. A beat is sent every 15 s ONLY while the reader is actively viewing
+ * (tab visible, window focused on desktop, and input within the last 30 s). Idle or background
+ * tabs send zero requests so serverless databases can scale to zero.
+ * The last active segment is flushed with sendBeacon when the tab is hidden/closed, and on every page change.
  */
 export function useTracking(slug: string, visitId: string | undefined, page: number, onGone: () => void) {
   const pageRef = useRef(page);
@@ -48,13 +48,21 @@ export function useTracking(slug: string, visitId: string | undefined, page: num
     sendRef.current = send;
 
     send(pageRef.current, false, false); // registers the first page view straight away
-    const timer = setInterval(() => send(pageRef.current, activeNow(), false), BEAT_MS);
+    const timer = setInterval(() => {
+      if (activeNow()) send(pageRef.current, true, false);
+      else lastTick = Date.now(); // skip network/DB call while idle or in background
+    }, BEAT_MS);
 
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") send(pageRef.current, recentInput(), true);
-      else lastTick = Date.now(); // time in the background is never counted
+      if (document.visibilityState === "hidden") {
+        if (recentInput()) send(pageRef.current, true, true);
+      } else {
+        lastTick = Date.now(); // time in the background is never counted
+      }
     };
-    const onHide = () => send(pageRef.current, document.visibilityState === "visible" && recentInput(), true);
+    const onHide = () => {
+      if (document.visibilityState === "visible" && recentInput()) send(pageRef.current, true, true);
+    };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onHide);
 
