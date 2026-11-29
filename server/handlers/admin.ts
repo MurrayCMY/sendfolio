@@ -118,6 +118,7 @@ async function createVersion(req: Request, docId: string): Promise<Response> {
   const body = await readJson(req);
   const label = String(body.version_label ?? "").trim().slice(0, 60);
   const pageCount = Number(body.page_count);
+  const format = body.format === "html" ? "html" : "pdf";
   if (!label) return fail(400, "Please enter a version name");
   if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 500) return fail(400, "Invalid page count");
   const [doc] = await db.sql<{ archived_at: string | null }>`select archived_at from documents where id = ${docId}`;
@@ -126,24 +127,26 @@ async function createVersion(req: Request, docId: string): Promise<Response> {
   const [v] = await db.sql<{ id: string }>`
     insert into document_versions (document_id, version_label, page_count, pdf_blob_key)
     values (${docId}, ${label}, ${pageCount}, '') returning id`;
-  await db.sql`update document_versions set pdf_blob_key = ${`pdf/${v.id}.pdf`} where id = ${v.id}`;
+  const key = format === "html" ? `html/${v.id}.html` : `pdf/${v.id}.pdf`;
+  await db.sql`update document_versions set pdf_blob_key = ${key} where id = ${v.id}`;
   return json({ id: v.id }, 201);
 }
 
 async function uploadingVersion(vid: string) {
-  const [v] = await db.sql<{ id: string; page_count: number; status: string }>`
-    select id, page_count, status from document_versions where id = ${vid}`;
+  const [v] = await db.sql<{ id: string; page_count: number; status: string; pdf_blob_key: string }>`
+    select id, page_count, status, pdf_blob_key from document_versions where id = ${vid}`;
   return v ?? null;
 }
 
 async function handleVersion(req: Request, vid: string, rest: string[]): Promise<Response> {
   const v = await uploadingVersion(vid);
   if (!v) return fail(404, "Version not found");
+  const isHtml = v.pdf_blob_key.endsWith(".html");
   const store = files();
   const [kind, arg] = rest;
   const m = req.method;
 
-  // PDF upload in chunks (the PDF can exceed the per-request limit)
+  // Source file upload in chunks (PDF or single-file HTML deck)
   if (kind === "pdf" && arg === "complete" && m === "POST") {
     if (v.status !== "uploading") return fail(409, "This version is already complete");
     const parts = Number((await readJson(req)).parts);
@@ -154,9 +157,15 @@ async function handleVersion(req: Request, vid: string, rest: string[]): Promise
       if (!c) return fail(400, "Missing upload chunk");
       chunks.push(Buffer.from(c));
     }
-    const pdf = Buffer.concat(chunks);
-    if (pdf.subarray(0, 4).toString() !== "%PDF") return fail(400, "Not a valid PDF file");
-    await store.set(`pdf/${vid}.pdf`, pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength) as ArrayBuffer);
+    const raw = Buffer.concat(chunks);
+    if (isHtml) {
+      const head = raw.subarray(0, 2048).toString("utf8");
+      if (!/<(?:!doctype|html|head|body|section|div)\b/i.test(head)) return fail(400, "Not a valid HTML file");
+      await store.set(`html/${vid}.html`, raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer);
+    } else {
+      if (raw.subarray(0, 4).toString() !== "%PDF") return fail(400, "Not a valid PDF file");
+      await store.set(`pdf/${vid}.pdf`, raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer);
+    }
     await Promise.all(Array.from({ length: parts }, (_, i) => store.delete(`upload/${vid}/${i}`)));
     return json({ ok: true });
   }
@@ -191,6 +200,12 @@ async function handleVersion(req: Request, vid: string, rest: string[]): Promise
 
   if (kind === "finalize" && m === "POST") {
     if (v.status === "ready") return json({ ok: true });
+    if (isHtml) {
+      const htmlExists = await store.exists(`html/${vid}.html`);
+      if (!htmlExists) return fail(400, "The HTML deck has not been uploaded yet");
+      await db.sql`update document_versions set status = 'ready' where id = ${vid}`;
+      return json({ ok: true });
+    }
     const { blobs } = await store.list({ prefix: `pages/${vid}/` });
     const { blobs: thumbs } = await store.list({ prefix: `thumbs/${vid}/` });
     const pdf = await store.exists(`pdf/${vid}.pdf`);

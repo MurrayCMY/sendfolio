@@ -275,8 +275,8 @@ export const api = {
       `documents/${id}`,
     ),
   createDocument: (title: string, note: string) => post<{ id: string }>("documents", { title, note }),
-  createVersion: (docId: string, version_label: string, page_count: number) =>
-    post<{ id: string }>(`documents/${docId}/versions`, { version_label, page_count }),
+  createVersion: (docId: string, version_label: string, page_count: number, format: "pdf" | "html" = "pdf") =>
+    post<{ id: string }>(`documents/${docId}/versions`, { version_label, page_count, format }),
   archive: (id: string) => post(`documents/${id}/archive`),
   putBinary: (path: string, body: Blob | ArrayBuffer, contentType: string) =>
     request<{ ok: true }>(path, { method: "PUT", headers: { "content-type": contentType }, body }),

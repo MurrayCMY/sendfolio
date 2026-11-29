@@ -5,7 +5,16 @@ import { Modal } from "../ui/Modal";
 import { t } from "../i18n";
 
 function cleanTitle(filename: string): string {
-  return filename.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+  return filename.replace(/\.(pdf|html?)$/i, "").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+function isHtmlFile(f: File): boolean {
+  const name = f.name.toLowerCase();
+  return f.type === "text/html" || name.endsWith(".html") || name.endsWith(".htm");
+}
+
+function isPdfFile(f: File): boolean {
+  return f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
 }
 
 function fmtSize(bytes: number): string {
@@ -30,8 +39,8 @@ export function UploadDialog(props: { docId?: string; nextVersion?: number; onCl
 
   const pickFile = (f: File | null) => {
     if (!f) return;
-    if (f.type !== "application/pdf" && !f.name.toLowerCase().endsWith(".pdf")) {
-      setError(t("Please choose a PDF file."));
+    if (!isPdfFile(f) && !isHtmlFile(f)) {
+      setError(t("Please choose a PDF or HTML deck file."));
       return;
     }
     setError("");
@@ -66,14 +75,25 @@ export function UploadDialog(props: { docId?: string; nextVersion?: number; onCl
     setError("");
     startedAt.current = Date.now();
     try {
-      // pdf.js is only loaded here, keeping the rest of the admin small
-      const { countPages, uploadVersion } = await import("../pdf");
-      setProgress(t("Reading PDF…"));
-      const pages = await countPages(file);
-      const docId = props.docId ?? (await api.createDocument(title, note)).id;
-      const { id: versionId } = await api.createVersion(docId, label, pages);
-      await uploadVersion(file, versionId, report);
-      props.onDone(docId);
+      if (isHtmlFile(file)) {
+        const { countHtmlSlides, uploadHtmlVersion } = await import("../pdf");
+        setProgress(t("Reading HTML deck…"));
+        const info = await countHtmlSlides(file);
+        const docTitle = title.trim() || info.title || cleanTitle(file.name);
+        const docId = props.docId ?? (await api.createDocument(docTitle, note)).id;
+        const { id: versionId } = await api.createVersion(docId, label, info.pages, "html");
+        await uploadHtmlVersion(file, versionId, docTitle, info.pages, report);
+        props.onDone(docId);
+      } else {
+        // pdf.js is only loaded here, keeping the rest of the admin small
+        const { countPages, uploadVersion } = await import("../pdf");
+        setProgress(t("Reading PDF…"));
+        const pages = await countPages(file);
+        const docId = props.docId ?? (await api.createDocument(title, note)).id;
+        const { id: versionId } = await api.createVersion(docId, label, pages, "pdf");
+        await uploadVersion(file, versionId, report);
+        props.onDone(docId);
+      }
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -91,7 +111,7 @@ export function UploadDialog(props: { docId?: string; nextVersion?: number; onCl
           onDrop={(e) => { e.preventDefault(); setDragging(false); if (!busy) pickFile(e.dataTransfer?.files?.[0] ?? null); }}
           onClick={() => !busy && fileRef.current?.click()}
         >
-          <input ref={fileRef} id={`${uid}-file`} type="file" accept="application/pdf" class="sr" disabled={busy} onChange={(e) => pickFile(e.currentTarget.files?.[0] ?? null)} />
+          <input ref={fileRef} id={`${uid}-file`} type="file" accept="application/pdf,.html,.htm,text/html" class="sr" disabled={busy} onChange={(e) => pickFile(e.currentTarget.files?.[0] ?? null)} />
           {file ? (
             <div class="dropzone-file">
               <span class="dropzone-icon"><IconFile size={20} /></span>
@@ -103,8 +123,8 @@ export function UploadDialog(props: { docId?: string; nextVersion?: number; onCl
           ) : (
             <div class="dropzone-empty">
               <span class="dropzone-icon"><IconUpload size={20} /></span>
-              <b>{t("Drop a PDF here, or click to browse")}</b>
-              <span class="muted">{t("Rendered to images in your browser so recipients never get the raw file.")}</span>
+              <b>{t("Drop a PDF or HTML deck here, or click to browse")}</b>
+              <span class="muted">{t("PDFs render to images in your browser; single-file HTML decks play interactively in a sandbox.")}</span>
             </div>
           )}
         </div>

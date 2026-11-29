@@ -186,12 +186,12 @@ async function handleAccept(req: Request, ctx: Ctx, link: LinkRow): Promise<Resp
 
 async function resolveRoomDoc(roomId: string, docId: string) {
   if (!UUID_RE.test(docId)) return null;
-  const [row] = await db.sql<{ id: string; title: string; version_id: string; version_label: string; page_count: number }>`
-    select d.id, d.title, dv.id as version_id, dv.version_label, dv.page_count
+  const [row] = await db.sql<{ id: string; title: string; version_id: string; version_label: string; page_count: number; pdf_blob_key: string }>`
+    select d.id, d.title, dv.id as version_id, dv.version_label, dv.page_count, dv.pdf_blob_key
     from data_room_items i
     join documents d on d.id = i.document_id and d.archived_at is null
     join lateral (
-      select id, version_label, page_count from document_versions
+      select id, version_label, page_count, pdf_blob_key from document_versions
       where document_id = d.id and status = 'ready' order by created_at desc limit 1
     ) dv on true
     where i.room_id = ${roomId} and d.id = ${docId}`;
@@ -239,13 +239,15 @@ async function handleOpen(req: Request, ctx: Ctx, link: LinkRow): Promise<Respon
   if (isAdminPreview(req)) {
     const roomDoc = link.room_id && reqDocId ? await resolveRoomDoc(link.room_id, reqDocId) : null;
     const version = roomDoc
-      ? { id: roomDoc.version_id, version_label: roomDoc.version_label, page_count: roomDoc.page_count }
+      ? { id: roomDoc.version_id, version_label: roomDoc.version_label, page_count: roomDoc.page_count, pdf_blob_key: roomDoc.pdf_blob_key }
       : await resolveVersion(link);
     if (!version) return err(404, "invalid", "The file is unavailable.");
+    const format = version.pdf_blob_key.endsWith(".html") ? "html" : "pdf";
     const previewEmail = config.adminEmail() || "preview@example.com";
     return json({
       visit_id: "preview",
       preview: true,
+      format,
       document_id: roomDoc?.id ?? link.document_id,
       title: roomDoc?.title ?? link.doc_title,
       version_label: version.version_label,
@@ -275,12 +277,13 @@ async function handleOpen(req: Request, ctx: Ctx, link: LinkRow): Promise<Respon
       and coalesce(v.last_heartbeat_at, v.started_at) > now() - interval '15 minutes'
     order by v.started_at desc limit 1`;
   let version = open
-    ? (await db.sql<{ id: string; version_label: string; page_count: number }>`
-        select id, version_label, page_count from document_versions where id = ${open.version_id}`)[0]
+    ? (await db.sql<{ id: string; version_label: string; page_count: number; pdf_blob_key: string }>`
+        select id, version_label, page_count, pdf_blob_key from document_versions where id = ${open.version_id}`)[0]
     : roomDoc
-      ? { id: roomDoc.version_id, version_label: roomDoc.version_label, page_count: roomDoc.page_count }
+      ? { id: roomDoc.version_id, version_label: roomDoc.version_label, page_count: roomDoc.page_count, pdf_blob_key: roomDoc.pdf_blob_key }
       : await resolveVersion(link);
   if (!version) return err(404, "invalid", "The file is unavailable.");
+  const format = version.pdf_blob_key.endsWith(".html") ? "html" : "pdf";
 
   let visitId = open?.id;
   if (!visitId) {
@@ -296,6 +299,7 @@ async function handleOpen(req: Request, ctx: Ctx, link: LinkRow): Promise<Respon
   }
   return json({
     visit_id: visitId,
+    format,
     document_id: targetDocId,
     title: roomDoc?.title ?? link.doc_title,
     version_label: version.version_label,
@@ -303,7 +307,7 @@ async function handleOpen(req: Request, ctx: Ctx, link: LinkRow): Promise<Respon
     name: s.name,
     email: s.email,
     watermark: buildWatermark(link, { name: s.name, email: s.email, ip: ctx.ip ?? null }, new Date()),
-    allow_download: link.allow_download,
+    allow_download: format === "html" ? false : link.allow_download,
   });
 }
 
@@ -412,6 +416,98 @@ async function handleImage(req: Request, link: LinkRow, kind: "pages" | "thumbs"
   return binary(img, "image/webp");
 }
 
+const HTML_DECK_BRIDGE = `
+<style data-sf-bridge>
+  /* Hide html-deck edit, save, export and presenter controls in visitor read-only mode */
+  [data-dk-act="edit"], [data-dk-act="save"], [data-dk-act="print"], [data-dk-act="presenter"],
+  #dk-edit, #dk-save, #dk-print, #dk-presenter, .dk-edit-bar { display: none !important; }
+</style>
+<script data-sf-bridge>
+(function(){
+  var lastPage = -1, lastAct = 0;
+  function currentPage() {
+    try {
+      if (window.dk && typeof window.dk.state === "function") {
+        var st = window.dk.state();
+        if (st && typeof st.index === "number") return st.index + 1;
+        if (st && typeof st.i === "number") return st.i + 1;
+      }
+    } catch (e) {}
+    var slides = document.querySelectorAll("section.s:not([data-hidden])");
+    for (var i = 0; i < slides.length; i++) {
+      if (slides[i].classList.contains("active") || slides[i].classList.contains("on") || slides[i].getAttribute("aria-current") === "true") return i + 1;
+    }
+    return 1;
+  }
+  function sync() {
+    var p = currentPage();
+    if (p !== lastPage) {
+      lastPage = p;
+      try { window.parent.postMessage({ type: "sendfolio:page", page: p }, "*"); } catch (e) {}
+    }
+  }
+  function pingActivity() {
+    var now = Date.now();
+    if (now - lastAct < 4000) return;
+    lastAct = now;
+    try { window.parent.postMessage({ type: "sendfolio:activity" }, "*"); } catch (e) {}
+  }
+  window.addEventListener("message", function(ev) {
+    if (!ev.data || ev.data.type !== "sendfolio:goto") return;
+    var target = Number(ev.data.page);
+    if (!Number.isInteger(target) || target < 1) return;
+    try { if (window.dk && typeof window.dk.go === "function") window.dk.go(target - 1); } catch (e) {}
+    setTimeout(sync, 60);
+  });
+  window.addEventListener("keydown", function(e) {
+    pingActivity();
+    if ((e.metaKey || e.ctrlKey) && (e.key === "s" || e.key === "S" || e.key === "p" || e.key === "P")) { e.preventDefault(); e.stopPropagation(); }
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "e" || e.key === "E" || e.key === "p" || e.key === "P" || e.key === "s" || e.key === "S")) {
+      e.preventDefault(); e.stopImmediatePropagation();
+    }
+    setTimeout(sync, 60);
+  }, true);
+  ["mousemove", "mousedown", "click", "wheel", "touchstart", "scroll"].forEach(function(ev) {
+    window.addEventListener(ev, function() { pingActivity(); if (ev === "click") setTimeout(sync, 60); }, { passive: true, capture: true });
+  });
+  setInterval(sync, 400);
+  setTimeout(sync, 150);
+})();
+</script>`;
+
+/** Sandboxed interactive HTML deck endpoint (e.g. single-file /html-deck presentations). */
+async function handleHtml(req: Request, link: LinkRow, visitId?: string): Promise<Response> {
+  let versionId: string | null = null;
+  if (visitId === "preview" && isAdminPreview(req)) {
+    const docParam = new URL(req.url).searchParams.get("doc") ?? "";
+    const roomDoc = link.room_id && docParam ? await resolveRoomDoc(link.room_id, docParam) : null;
+    const version = roomDoc ? { id: roomDoc.version_id } : await resolveVersion(link);
+    versionId = version?.id ?? null;
+  } else {
+    const s = readVisitor(req, link.slug, link.id);
+    if (!s || !visitId || !UUID_RE.test(visitId)) return err(404, "invalid", "Not found");
+    const [visit] = await db.sql<{ version_id: string; visitor_id: string | null }>`
+      select version_id, visitor_id from visits where id = ${visitId} and link_id = ${link.id}`;
+    if (!visit || (visit.visitor_id ?? null) !== (s.vid ?? null)) return err(404, "invalid", "Not found");
+    versionId = visit.version_id;
+  }
+  if (!versionId) return err(404, "invalid", "Not found");
+  const raw = await files().get(`html/${versionId}.html`, { type: "arrayBuffer" });
+  if (!raw) return err(404, "invalid", "Not found");
+  let html = new TextDecoder("utf-8").decode(raw);
+  html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${HTML_DECK_BRIDGE}</body>`) : `${html}${HTML_DECK_BRIDGE}`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "private, no-store",
+      "x-robots-tag": "noindex, nofollow",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'",
+    },
+  });
+}
+
 export default async (req: Request, ctx: Ctx): Promise<Response> => {
   try {
     if (!sameOrigin(req)) return fail(403, "Forbidden");
@@ -446,6 +542,7 @@ export default async (req: Request, ctx: Ctx): Promise<Response> => {
     if (action === "open" && m === "POST") return await handleOpen(req, ctx, link);
     if (action === "heartbeat" && m === "POST") return await handleHeartbeat(req, link);
     if ((action === "pages" || action === "thumbs") && m === "GET") return await handleImage(req, link, action, a, b);
+    if (action === "html" && m === "GET") return await handleHtml(req, link, a);
     if (action === "download" && m === "GET") return await handleDownload(req, ctx, link, a);
     return fail(404, "Not found");
   } catch (e) {

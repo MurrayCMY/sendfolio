@@ -66,11 +66,11 @@ export function linkUsable(l: LinkRow): boolean {
 
 export async function resolveVersion(l: LinkRow) {
   const [v] = l.pinned_version_id
-    ? await db.sql<{ id: string; version_label: string; page_count: number }>`
-        select id, version_label, page_count from document_versions
+    ? await db.sql<{ id: string; version_label: string; page_count: number; pdf_blob_key: string }>`
+        select id, version_label, page_count, pdf_blob_key from document_versions
         where id = ${l.pinned_version_id} and status = 'ready'`
-    : await db.sql<{ id: string; version_label: string; page_count: number }>`
-        select id, version_label, page_count from document_versions
+    : await db.sql<{ id: string; version_label: string; page_count: number; pdf_blob_key: string }>`
+        select id, version_label, page_count, pdf_blob_key from document_versions
         where document_id = ${l.document_id} and status = 'ready' order by created_at desc limit 1`;
   return v ?? null;
 }

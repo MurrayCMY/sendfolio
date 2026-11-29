@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { call, imageUrl, OpenData, takePrefetchedOpen } from "./vapi";
+import { call, htmlUrl, imageUrl, OpenData, takePrefetchedOpen } from "./vapi";
 import { useTracking } from "./tracking";
 import { fetchPage, PageCanvas } from "./PageCanvas";
 import { sentinelBackground, useWatermarkGuard } from "./watermark";
@@ -40,6 +40,7 @@ export function Reader(ctx: Ctx & { docId?: string; onBackToRoom?: () => void })
   const listRef = useRef<HTMLDivElement>(null);
   const checking = useRef(false);
   const layerRef = useRef<HTMLDivElement>(null);
+  const htmlFrameRef = useRef<HTMLIFrameElement>(null);
   const resumedScroll = useRef(false);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const tampered = useWatermarkGuard(!!data?.watermark, layerRef);
@@ -79,15 +80,34 @@ export function Reader(ctx: Ctx & { docId?: string; onBackToRoom?: () => void })
 
   useTracking(slug, data?.preview ? undefined : data?.visit_id, page, ctx.invalidate);
 
+  const isHtml = data?.format === "html";
   const count = data?.page_count ?? 0;
   const clamp = (n: number) => Math.min(Math.max(1, n), Math.max(count, 1));
   // Relative paging from the latest state, so rapid key presses are never dropped.
-  const step = (d: number) => setPage((p) => clamp(p + d));
+  const step = (d: number) => setPage((p) => {
+    const next = clamp(p + d);
+    if (isHtml) htmlFrameRef.current?.contentWindow?.postMessage({ type: "sendfolio:goto", page: next }, "*");
+    return next;
+  });
   const goTo = (n: number) => {
     const target = clamp(n);
     setPage(target);
-    if (!wide) listRef.current?.children[target - 1]?.scrollIntoView({ block: "start" });
+    if (isHtml) htmlFrameRef.current?.contentWindow?.postMessage({ type: "sendfolio:goto", page: target }, "*");
+    else if (!wide) listRef.current?.children[target - 1]?.scrollIntoView({ block: "start" });
   };
+
+  // Sync slide number from sandboxed HTML deck iframe into SendFolio's progress bar & per-page analytics.
+  useEffect(() => {
+    if (!isHtml) return;
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data?.type === "sendfolio:page") {
+        const n = Number(ev.data.page);
+        if (Number.isInteger(n) && n >= 1 && n <= Math.max(count, 1)) setPage(n);
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, [isHtml, count]);
 
   // Remember the last page (on this device only) and drop zoom when the page changes.
   useEffect(() => {
@@ -222,7 +242,20 @@ export function Reader(ctx: Ctx & { docId?: string; onBackToRoom?: () => void })
         <span style={{ width: `${(page / Math.max(count, 1)) * 100}%` }} />
       </div>
 
-      {wide ? (
+      {isHtml ? (
+        <div class="rbody">
+          <section class="rstage rstage-html">
+            <iframe
+              ref={htmlFrameRef}
+              class="rhtml"
+              sandbox="allow-scripts"
+              src={htmlUrl(slug, data.visit_id, docId ?? data.document_id)}
+              title={data.title}
+            />
+            {data.watermark && <div class="wmlayer" ref={layerRef} aria-hidden="true" style={{ backgroundImage: sentinelBackground(wm ?? "") }} />}
+          </section>
+        </div>
+      ) : wide ? (
         <div class="rbody">
           {showThumbs && (
             <aside class="rthumbs" aria-label={t.thumbs}>

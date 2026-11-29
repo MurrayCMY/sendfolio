@@ -34,6 +34,7 @@ export interface RoomData {
 export interface OpenData {
   visit_id: string;
   preview?: boolean;
+  format?: "pdf" | "html";
   document_id?: string;
   title: string;
   version_label: string;
@@ -81,6 +82,14 @@ export const imageUrl = (slug: string, kind: "pages" | "thumbs", visit: string, 
   if (visit === "preview" && docId) params.set("doc", docId);
   const qs = params.size ? `?${params}` : "";
   return `/api/v/${slug}/${kind}/${visit}/${n}${qs}`;
+};
+
+export const htmlUrl = (slug: string, visit: string, docId?: string) => {
+  const params = new URLSearchParams();
+  if (visit === "preview") params.set("preview", "1");
+  if (visit === "preview" && docId) params.set("doc", docId);
+  const qs = params.size ? `?${params}` : "";
+  return `/api/v/${slug}/html/${visit}${qs}`;
 };
 
 export const roomThumbUrl = (slug: string, docId: string) =>

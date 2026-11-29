@@ -21,7 +21,11 @@ export function useTracking(slug: string, visitId: string | undefined, page: num
     let lastActivity = Date.now();
     let lastTick = Date.now();
     const touch = () => { lastActivity = Date.now(); };
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.data && (ev.data.type === "sendfolio:activity" || ev.data.type === "sendfolio:page")) touch();
+    };
     ACTIVITY_EVENTS.forEach((e) => window.addEventListener(e, touch, { passive: true, capture: true }));
+    window.addEventListener("message", onMessage);
 
     const touchDevice = "ontouchstart" in window || navigator.maxTouchPoints > 0;
     const focused = () => {
@@ -69,6 +73,7 @@ export function useTracking(slug: string, visitId: string | undefined, page: num
     return () => {
       clearInterval(timer);
       ACTIVITY_EVENTS.forEach((e) => window.removeEventListener(e, touch, { capture: true }));
+      window.removeEventListener("message", onMessage);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onHide);
       sendRef.current = null;
